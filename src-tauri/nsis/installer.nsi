@@ -426,6 +426,8 @@ FunctionEnd
 ; 1. Confirm uninstall page
 Var DeleteAppDataCheckbox
 Var DeleteAppDataCheckboxState
+Var FinalCleanup
+Var OpenSingMan
 !define /ifndef WS_EX_LAYOUTRTL         0x00400000
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
 Function un.ConfirmShow ; Add add a `Delete app data` check box
@@ -774,24 +776,63 @@ Function un.onInit
 FunctionEnd
 
 Section Uninstall
-
+  ${If} $UpdateMode <> 1
+    ClearErrors
+    ${GetOptions} $CMDLINE "/FINAL" $0
+    ${IfNot} ${Errors}
+      StrCpy $FinalCleanup 1
+      StrCpy $DeleteAppDataCheckboxState 1
+      ClearErrors
+      ${GetOptions} $CMDLINE "/SINGMAN" $0
+      ${IfNot} ${Errors}
+        StrCpy $OpenSingMan 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
   ; Let WinBox stop its core and restore its proxy before data removal.
   ; Never force-kill the UI while leaving its elevated core or proxy behind.
+  StrCpy $1 150
+  wait_for_exit:
   nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
   Pop $R0
   ${If} $R0 = 0
+    ${If} $FinalCleanup = 1
+      IntOp $1 $1 - 1
+      ${If} $1 > 0
+        Sleep 200
+        Goto wait_for_exit
+      ${EndIf}
+      Goto cleanup_failed
+    ${EndIf}
     IfSilent +2
     MessageBox MB_OK|MB_ICONEXCLAMATION "Exit WinBox from its tray menu before uninstalling. This stops the core and restores the system proxy."
     Abort
   ${EndIf}
 
+  ${If} $FinalCleanup = 1
+    ${If} $OpenSingMan = 1
+      InitPluginsDir
+      ClearErrors
+      CopyFiles /SILENT "$INSTDIR\${MAINBINARYNAME}.exe" "$PLUGINSDIR\WinBox.exe"
+      IfErrors cleanup_failed
+    ${EndIf}
+    ClearErrors
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --purge-winbox-data' $0
+    IfErrors cleanup_failed
+    StrCmp $0 0 +2
+    Goto cleanup_failed
+  ${EndIf}
+
   ; Delete the app directory and its content from disk
-  ; Copy main executable
+  ClearErrors
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${If} $FinalCleanup = 1
+    IfErrors cleanup_failed
+  ${EndIf}
 
   ; Delete resources
   {{#each resources}}
@@ -865,13 +906,17 @@ Section Uninstall
     DeleteRegKey HKCU "${UNINSTKEY}"
   !endif
 
-  ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
-  ; This ensures the program does not launch automatically after uninstallation if it exists.
-  ; If it doesn't exist, it does nothing.
-  ; We do this when not updating (to preserve the registry value on updates)
+  ; Preserve startup entries belonging to a different installation.
   ${If} $UpdateMode <> 1
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${PRODUCTNAME}"
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    ${If} $0 == '"$INSTDIR\${MAINBINARYNAME}.exe" -minimized -autostart'
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${PRODUCTNAME}"
+      ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+      ${If} $0 == '"$INSTDIR\${MAINBINARYNAME}.exe" -minimized -autostart'
+        Goto cleanup_failed
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 
   ; Delete app data if the checkbox is selected
@@ -887,15 +932,43 @@ Section Uninstall
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
-    SetShellVarContext current
-    RmDir /r "$APPDATA\${BUNDLEID}"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ${If} $FinalCleanup <> 1
+      SetShellVarContext current
+      RmDir /r "$APPDATA\${BUNDLEID}"
+      RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ${EndIf}
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
     !insertmacro NSIS_HOOK_POSTUNINSTALL
   !endif
 
+  ${If} $OpenSingMan = 1
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\WinBox.exe" --open-sing-man' $0
+    IfErrors launch_failed
+    StrCmp $0 0 done
+    launch_failed:
+    System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
+    IntOp $0 $0 & 0x3ff
+    ${If} $0 = 4
+      MessageBox MB_OK|MB_ICONEXCLAMATION "未能启动 Sing Man，请检查下载目录中的安装包。"
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Sing Man did not start. Check the installer in Downloads."
+    ${EndIf}
+  ${EndIf}
+  Goto done
+  cleanup_failed:
+    System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
+    IntOp $0 $0 & 0x3ff
+    ${If} $0 = 4
+      MessageBox MB_OK|MB_ICONEXCLAMATION "未能清理 WinBox。请关闭占用文件的程序后重试。"
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "WinBox cleanup failed. Close WinBox and retry."
+    ${EndIf}
+    SetErrorLevel 1
+    Abort
+  done:
   ; Auto close if passive mode or updating
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1

@@ -9,7 +9,7 @@ use crate::platform::windows::{
 use crate::runtime::RuntimeState;
 use crate::storage::{Storage, StorageError};
 use crate::updates::{expected_sing_box_asset_name, stage_sing_box_archive, TargetArchitecture};
-use reqwest::{Client, Url};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -24,7 +24,6 @@ use tauri::menu::CheckMenuItem;
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::Theme;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_updater::{Updater, UpdaterExt};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 use tokio::time::sleep;
@@ -33,8 +32,6 @@ use uuid::Uuid;
 const MAX_PROFILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 const HTTP_USER_AGENT: &str = "sing-box";
-const PROGRAM_REPOSITORY: &str = "https://github.com/Leovikii/WinBox";
-const PROGRAM_REPOSITORY_API: &str = "https://api.github.com/repos/Leovikii/WinBox";
 
 #[derive(Debug, Serialize)]
 pub struct AppError {
@@ -1217,16 +1214,20 @@ pub fn minimize_to_tray(app: AppHandle) -> Result<(), AppError> {
 }
 
 #[tauri::command]
-pub fn frontend_ready(app: AppHandle) -> Result<(), AppError> {
-    let show_requested = app
-        .state::<std::sync::Mutex<crate::startup::StartupWindow>>()
-        .lock()
-        .unwrap()
-        .release(true);
+pub fn frontend_ready(app: AppHandle) -> Result<serde_json::Value, AppError> {
+    let (show_requested, first) = {
+        let gate = app.state::<std::sync::Mutex<crate::startup::StartupWindow>>();
+        let mut gate = gate.lock().unwrap();
+        let first = !gate.frontend_ready;
+        (gate.release(true), first)
+    };
     if show_requested {
-        show(app)?;
+        show(app.clone())?;
     }
-    Ok(())
+    Ok(serde_json::json!({
+        "prompt": first && !app.state::<crate::handoff::HandoffState>().internal,
+        "chinese": crate::platform::windows::chinese_ui()
+    }))
 }
 
 #[tauri::command]
@@ -1322,51 +1323,6 @@ pub async fn check_update(
     }
     .await;
     log_failed_result(runtime.inner(), &app, "Kernel update check", result).await
-}
-
-#[tauri::command]
-pub async fn check_program_update(
-    app: AppHandle,
-    storage: State<'_, Storage>,
-    runtime: State<'_, RuntimeState>,
-) -> Result<ReleaseUpdateDto, AppError> {
-    let result = async {
-        let snapshot = storage.load().map_err(|_| AppError::storage_load())?;
-        let release = latest_release(PROGRAM_REPOSITORY_API, snapshot.settings.pre_release).await?;
-        if !release_has_updater_metadata(&release) {
-            return Ok(ReleaseUpdateDto {
-                version: app.package_info().version.to_string(),
-                changelog: String::new(),
-            });
-        }
-        if release.tag_name.trim_start_matches('v') == app.package_info().version.to_string() {
-            return Ok(ReleaseUpdateDto {
-                version: app.package_info().version.to_string(),
-                changelog: String::new(),
-            });
-        }
-        let tag = snapshot
-            .settings
-            .pre_release
-            .then_some(release.tag_name.as_str());
-        let updater = build_program_updater(&app, snapshot.settings.pre_release, tag)?;
-        let update = updater
-            .check()
-            .await
-            .map_err(|error| AppError::detailed("update_check_failed", error.to_string()))?;
-        Ok(match update {
-            Some(update) => ReleaseUpdateDto {
-                changelog: program_changelog(&release, &update.version),
-                version: update.version,
-            },
-            None => ReleaseUpdateDto {
-                version: app.package_info().version.to_string(),
-                changelog: String::new(),
-            },
-        })
-    }
-    .await;
-    log_failed_result(runtime.inner(), &app, "Program update check", result).await
 }
 
 #[tauri::command]
@@ -1641,123 +1597,11 @@ pub async fn update_kernel(
     result.map(|()| "Success".to_owned())
 }
 
-#[tauri::command]
-pub async fn update_program(
-    app: AppHandle,
-    mirror: String,
-    expected_version: String,
-    runtime: State<'_, RuntimeState>,
-) -> Result<String, AppError> {
-    let result = async {
-        let tag = format!("v{}", expected_version.trim_start_matches('v'));
-        let updater = build_program_updater(&app, true, Some(&tag))?;
-        let (update, bytes) = tokio::select! {
-            biased;
-            _ = runtime.cancelled() => return Err(update_cancelled()),
-            result = download_program(&app, &runtime, updater, &mirror, &expected_version) => result?,
-        };
-        if crate::platform::privileges::is_elevated()
-            .map_err(|e| AppError::detailed("permission_check_failed", e.to_string()))?
-        {
-            crate::handoff::begin(app.clone(), crate::handoff::Action::Update {
-                version: update.version,
-                signature: update.signature,
-                bytes: Arc::new(bytes),
-            }).await.map_err(|e| AppError::detailed("handoff_failed", e))?;
-        } else {
-            install_program(&app, &runtime, update, bytes).await?;
-        }
-        Ok("Success".to_owned())
-    }
-    .await;
-    log_failed_result(runtime.inner(), &app, "Program update", result).await
-}
-
 fn update_cancelled() -> AppError {
     AppError::new(
         "update_cancelled",
         "Update cancelled because WinBox is exiting",
     )
-}
-
-async fn download_program(
-    app: &AppHandle,
-    runtime: &RuntimeState,
-    updater: Updater,
-    mirror: &str,
-    expected_version: &str,
-) -> Result<(tauri_plugin_updater::Update, Vec<u8>), AppError> {
-    let _operation = runtime.core_operation(app).await;
-    let mut update = updater
-        .check()
-        .await
-        .map_err(|error| AppError::detailed("update_check_failed", error.to_string()))?
-        .ok_or_else(|| AppError::new("update_not_available", "No program update is available"))?;
-    ensure_update_version(expected_version, &update.version)?;
-    update.timeout = Some(Duration::from_secs(30 * 60));
-    if !mirror.trim().is_empty() {
-        let download_url = mirrored_url(mirror, update.download_url.as_str())?;
-        update.download_url = Url::parse(&download_url)
-            .map_err(|error| AppError::detailed("update_download_failed", error.to_string()))?;
-    }
-    let _ = app.emit("log", "Downloading program update...");
-    let mut downloaded = 0_u64;
-    let mut last_progress = None;
-    let (size_tx, mut size_rx) = tokio::sync::mpsc::channel(1);
-    let download = update.download(
-        |chunk, total| {
-            downloaded = downloaded.saturating_add(chunk as u64);
-            if downloaded > MAX_UPDATE_BYTES || total.is_some_and(|size| size > MAX_UPDATE_BYTES) {
-                let _ = size_tx.try_send(());
-            }
-            let progress = total
-                .and_then(|total| downloaded.checked_mul(100)?.checked_div(total))
-                .unwrap_or(0)
-                .min(100) as u32;
-            if last_progress != Some(progress) {
-                last_progress = Some(progress);
-                let _ = app.emit("download-progress", progress);
-            }
-        },
-        || {
-            let _ = app.emit("download-progress", 100_u32);
-        },
-    );
-    let bytes = tokio::select! {
-        biased;
-        Some(()) = size_rx.recv() => return Err(AppError::new("update_download_failed", "Update package exceeds 512 MiB")),
-        result = download => result.map_err(|error| AppError::detailed("update_download_failed", error.to_string()))?,
-    };
-    if bytes.len() > MAX_UPDATE_BYTES as usize {
-        return Err(AppError::new(
-            "update_download_failed",
-            "Update package exceeds 512 MiB",
-        ));
-    }
-    Ok((update, bytes))
-}
-
-async fn install_program(
-    app: &AppHandle,
-    runtime: &RuntimeState,
-    update: tauri_plugin_updater::Update,
-    bytes: Vec<u8>,
-) -> Result<(), AppError> {
-    if runtime.is_exiting() {
-        return Err(update_cancelled());
-    }
-    // Once shutdown starts, finish restoring the proxy even if Quit arrives.
-    prepare_handoff(app, runtime)
-        .await
-        .map_err(|e| AppError::detailed("update_cleanup_failed", e))?;
-    if runtime.is_exiting() {
-        return Err(update_cancelled());
-    }
-    let _ = app.emit("log", "Update ready. Installing...");
-    tauri::async_runtime::spawn_blocking(move || update.install(bytes))
-        .await
-        .map_err(|e| AppError::detailed("update_install_failed", e.to_string()))?
-        .map_err(|e| AppError::detailed("update_install_failed", e.to_string()))
 }
 
 fn restore_installed_file(backup: Option<PathBuf>, target: &Path) -> Result<(), AppError> {
@@ -1912,7 +1756,7 @@ async fn start_core_impl(
     Ok(())
 }
 
-async fn stop_core_impl(app: &AppHandle, runtime: &RuntimeState) -> String {
+pub(crate) async fn stop_core_impl(app: &AppHandle, runtime: &RuntimeState) -> String {
     runtime.request_stop(true);
     let core = runtime.core().await;
     runtime.stop_traffic().await;
@@ -2327,59 +2171,6 @@ fn core_version_output(core_dir: &Path) -> io::Result<std::process::Output> {
     command.current_dir(core_dir).args(["version"]).output()
 }
 
-fn program_update_endpoint(pre_release: bool, tag: Option<&str>) -> Result<Url, AppError> {
-    let endpoint = if pre_release {
-        let tag = tag
-            .map(str::trim)
-            .filter(|tag| {
-                !tag.is_empty()
-                    && tag.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
-                    })
-            })
-            .ok_or_else(|| AppError::new("update_check_failed", "Release tag is invalid"))?;
-        format!("{PROGRAM_REPOSITORY}/releases/download/{tag}/latest.json")
-    } else {
-        format!("{PROGRAM_REPOSITORY}/releases/latest/download/latest.json")
-    };
-    Url::parse(&endpoint)
-        .map_err(|error| AppError::detailed("update_check_failed", error.to_string()))
-}
-
-fn build_program_updater(
-    app: &AppHandle,
-    pre_release: bool,
-    tag: Option<&str>,
-) -> Result<Updater, AppError> {
-    let endpoint = program_update_endpoint(pre_release, tag)?;
-    program_updater_builder(app)
-        .endpoints(vec![endpoint])
-        .and_then(|builder| builder.build())
-        .map_err(|error| AppError::detailed("update_check_failed", error.to_string()))
-}
-
-fn program_updater_builder(app: &AppHandle) -> tauri_plugin_updater::UpdaterBuilder {
-    let cleanup_app = app.clone();
-    let cleanup_runtime = app.state::<RuntimeState>().inner().clone();
-    app.updater_builder()
-        .target("windows-x86_64-nsis")
-        .timeout(Duration::from_secs(20))
-        .configure_client(|client| {
-            client
-                .connect_timeout(Duration::from_secs(8))
-                .read_timeout(Duration::from_secs(30))
-        })
-        .on_before_exit(move || {
-            let app = cleanup_app.clone();
-            let runtime = cleanup_runtime.clone();
-            let _ = std::thread::spawn(move || {
-                tauri::async_runtime::block_on(shutdown_runtime(&app, &runtime));
-            })
-            .join();
-            cleanup_app.cleanup_before_exit();
-        })
-}
-
 async fn release_response(url: &str) -> Result<reqwest::Response, AppError> {
     let response = http_client()?
         .get(url)
@@ -2403,8 +2194,8 @@ async fn release_response(url: &str) -> Result<reqwest::Response, AppError> {
 
 async fn release_by_version(repo: &str, version: &str) -> Result<ReleaseInfo, AppError> {
     let tag = format!("v{}", version.trim_start_matches('v'));
-    // Reuse the updater's strict tag validation before constructing an API path.
-    program_update_endpoint(true, Some(&tag))?;
+    semver::Version::parse(&tag[1..])
+        .map_err(|_| AppError::invalid_input("Invalid release version"))?;
     release_response(&format!("{repo}/releases/tags/{tag}"))
         .await?
         .json()
@@ -2481,26 +2272,6 @@ fn ensure_update_version(expected: &str, actual: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn program_changelog(release: &ReleaseInfo, version: &str) -> String {
-    if release.tag_name.trim_start_matches('v') == version {
-        if let Some(body) = release
-            .body
-            .as_deref()
-            .filter(|body| !body.trim().is_empty())
-        {
-            return body.to_owned();
-        }
-    }
-    format!("Release notes are unavailable. [View release on GitHub]({PROGRAM_REPOSITORY}/releases/tag/v{version})")
-}
-
-fn release_has_updater_metadata(release: &ReleaseInfo) -> bool {
-    release
-        .assets
-        .iter()
-        .any(|asset| asset.name == "latest.json")
-}
-
 fn http_client() -> Result<Client, AppError> {
     Client::builder()
         .connect_timeout(Duration::from_secs(8))
@@ -2511,9 +2282,25 @@ fn http_client() -> Result<Client, AppError> {
 }
 
 async fn download_bytes(url: &str, limit: usize) -> Result<Vec<u8>, AppError> {
+    fetch_bytes(url, limit, |_| {}).await
+}
+
+pub(crate) async fn fetch_bytes(
+    url: &str,
+    limit: usize,
+    progress: impl FnMut(usize),
+) -> Result<Vec<u8>, AppError> {
     validate_http_url(url)?;
-    let response = http_client()?
-        .get(url)
+    let request = http_client()?.get(url);
+    read_limited(request, limit, progress).await
+}
+
+async fn read_limited(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<u8>, AppError> {
+    let response = request
         .timeout(Duration::from_secs(120))
         .send()
         .await
@@ -2535,6 +2322,7 @@ async fn download_bytes(url: &str, limit: usize) -> Result<Vec<u8>, AppError> {
             ));
         }
         body.extend_from_slice(&chunk);
+        progress(body.len());
     }
     Ok(body)
 }
@@ -2608,7 +2396,38 @@ async fn download_file(app: &AppHandle, url: &str, target: &Path) -> Result<(), 
     result
 }
 
-fn mirrored_url(mirror: &str, url: &str) -> Result<String, AppError> {
+pub(crate) async fn sing_man_metadata(path: &str, limit: usize) -> Result<Vec<u8>, AppError> {
+    let raw =
+        format!("https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/{path}");
+    for delay in [0, 400, 1000] {
+        if delay > 0 {
+            sleep(Duration::from_millis(delay)).await;
+        }
+        match download_bytes(&raw, limit).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) if error.code != "network_error" => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let api = format!(
+        "https://api.github.com/repos/Leovikii/sing-man/contents/{path}?ref=release-metadata"
+    );
+    read_limited(
+        http_client()?
+            .get(api)
+            .header("Accept", "application/vnd.github.raw+json"),
+        limit,
+        |_| {},
+    )
+    .await
+}
+
+pub(crate) async fn sing_man_release() -> Result<String, AppError> {
+    let release = latest_release("https://api.github.com/repos/Leovikii/sing-man", false).await?;
+    Ok(release.tag_name)
+}
+
+pub(crate) fn mirrored_url(mirror: &str, url: &str) -> Result<String, AppError> {
     if mirror.trim().is_empty() {
         return Ok(url.to_owned());
     }
@@ -2761,13 +2580,12 @@ mod tests {
         assert!(storage.load().unwrap().profiles.is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
+    use super::ensure_update_version;
     use super::{
         current_time_string, http_client, install_staged_file, is_hex_color, limit_log_lines,
-        mirrored_url, program_update_endpoint, release_has_updater_metadata, requested_mode,
-        restore_installed_file, select_release, staged_profile_path, window_theme, AppPaths,
-        DataSnapshot, Effect, Profile, ReleaseInfo, Theme, HTTP_USER_AGENT,
+        mirrored_url, requested_mode, restore_installed_file, select_release, staged_profile_path,
+        window_theme, AppPaths, DataSnapshot, Effect, Profile, Theme, HTTP_USER_AGENT,
     };
-    use super::{ensure_update_version, program_changelog};
     use serde_json::json;
     use std::fs;
     use std::path::PathBuf;
@@ -2864,23 +2682,6 @@ mod tests {
     }
 
     #[test]
-    fn program_update_endpoints_use_release_metadata_for_each_channel() {
-        assert_eq!(
-            program_update_endpoint(false, None)
-                .expect("stable endpoint")
-                .as_str(),
-            "https://github.com/Leovikii/WinBox/releases/latest/download/latest.json"
-        );
-        assert_eq!(
-            program_update_endpoint(true, Some("v3.0.0-alpha.1"))
-                .expect("pre-release endpoint")
-                .as_str(),
-            "https://github.com/Leovikii/WinBox/releases/download/v3.0.0-alpha.1/latest.json"
-        );
-        assert!(program_update_endpoint(true, Some("<invalid>")).is_err());
-    }
-
-    #[test]
     fn release_selection_includes_stable_and_uses_semantic_precedence() {
         for (values, include_pre_release, expected) in [
             (
@@ -2931,44 +2732,6 @@ mod tests {
     fn update_must_match_confirmed_version() {
         assert!(ensure_update_version("v1.15.0-alpha.7", "1.15.0-alpha.7").is_ok());
         assert!(ensure_update_version("1.15.0-alpha.7", "1.15.0-alpha.8").is_err());
-    }
-
-    #[test]
-    fn changelog_uses_matching_release_body_or_a_release_link() {
-        let mut release: ReleaseInfo = serde_json::from_value(json!({
-            "tag_name": "v3.0.0-alpha.2", "body": "Edited release notes"
-        }))
-        .unwrap();
-        assert_eq!(
-            program_changelog(&release, "3.0.0-alpha.2"),
-            "Edited release notes"
-        );
-        assert!(program_changelog(&release, "3.0.0-alpha.3").contains("/tag/v3.0.0-alpha.3"));
-        release.body = None;
-        assert!(
-            program_changelog(&release, "3.0.0-alpha.2").contains("Release notes are unavailable")
-        );
-        release.body = Some("  ".into());
-        assert!(program_changelog(&release, "3.0.0-alpha.2").contains("View release on GitHub"));
-    }
-
-    #[test]
-    fn legacy_release_without_updater_metadata_is_not_updateable() {
-        let legacy: ReleaseInfo = serde_json::from_value(json!({
-            "tag_name":"v2.8.0",
-            "prerelease":false,
-            "assets":[{"name":"WinBox-v2.8.0-windows-amd64.zip","browser_download_url":"https://example.invalid/legacy.zip"}]
-        }))
-        .expect("legacy release");
-        assert!(!release_has_updater_metadata(&legacy));
-
-        let current: ReleaseInfo = serde_json::from_value(json!({
-            "tag_name":"v3.0.0-alpha.1",
-            "prerelease":true,
-            "assets":[{"name":"latest.json","browser_download_url":"https://example.invalid/latest.json"}]
-        }))
-        .expect("updater release");
-        assert!(release_has_updater_metadata(&current));
     }
 
     #[test]
@@ -3256,30 +3019,6 @@ pub async fn continue_handoff(app: AppHandle) -> Result<(), AppError> {
             if result != "Success" {
                 return Err(AppError::detailed("connect_failed", result));
             }
-        }
-        Some(crate::handoff::Action::Update {
-            version,
-            signature,
-            bytes,
-        }) => {
-            let runtime = app.state::<RuntimeState>();
-            let local = crate::program_update::LocalPackage::serve(&version, &signature, bytes)
-                .await
-                .map_err(|e| AppError::detailed("update_handoff_failed", e.to_string()))?;
-            let updater = program_updater_builder(&app)
-                .no_proxy()
-                // Our NSIS template always launches after success. Never replay --handoff.
-                .restart_after_install(false)
-                .endpoints(vec![local.endpoint.clone()])
-                .and_then(|builder| builder.build())
-                .map_err(|e| AppError::detailed("update_check_failed", e.to_string()))?;
-            let (update, bytes) = tokio::select! {
-                biased;
-                _ = runtime.cancelled() => return Err(update_cancelled()),
-                result = download_program(&app, &runtime, updater, "", &version) => result?,
-            };
-            drop(local);
-            install_program(&app, &runtime, update, bytes).await?;
         }
         Some(crate::handoff::Action::Uwp {
             resume: Some((tun_mode, sys_proxy)),

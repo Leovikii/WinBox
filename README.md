@@ -1,6 +1,8 @@
 # <img src="frontend/src/assets/icon-builder/src/tray.svg" width="32" alt=""> WinBox
 
-A Windows desktop client for [sing-box](https://github.com/SagerNet/sing-box), with a Fluent interface and simple proxy controls. WinBox 3.0 requires sing-box **1.14 or newer**.
+**[Sing Man](https://github.com/Leovikii/sing-man) is the next generation of WinBox.** WinBox 3.1.0 is the final version. Save your subscription URLs and profiles before uninstalling. You can download Sing Man and remove WinBox, remove WinBox alone, or cancel and keep using WinBox. Profiles are not transferred.
+
+A Windows desktop client for [sing-box](https://github.com/SagerNet/sing-box), with a Fluent interface and simple proxy controls. WinBox 3.1 requires sing-box **1.14 or newer**.
 
 **[Download for Windows x64](https://github.com/Leovikii/WinBox/releases)** · [User guide](docs/usage.md) · [Report an issue](https://github.com/Leovikii/WinBox/issues)
 
@@ -30,9 +32,9 @@ TUN, Mixed, and UWP changes require administrator approval using the same Window
 ## Everyday use
 
 - Set auto-connect and sign-in startup in **Settings**. If automatic connection needs authorization, open WinBox and approve it manually.
-- Check for app and core updates in **Settings**. Enable **Pre-release updates** to receive beta releases.
+- Open **Settings → App version → Sing Man** to revisit the startup choices. Core updates and the pre-release switch still apply to sing-box.
 - To fully exit, choose **Quit** from the tray menu.
-- Updates preserve your data. When uninstalling, clear **Delete app data** if you want to keep profiles and settings.
+- The final prompt deletes all WinBox data on confirmation. For a standard uninstall through Windows, clear **Delete app data** if you want to keep profiles and settings.
 
 For data locations, permissions, or upgrading from older alpha versions, see the [user guide](docs/usage.md).
 

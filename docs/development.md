@@ -2,9 +2,16 @@
 
 ## 当前版本与验收
 
-当前版本 `3.0.0` 准备发布，`3.0.0-rc.1` 单 EXE 已通过维护者实机验收。只推送 dev，由维护者手动 PR 到 main；合并后现有工作流负责正式发布。验证证据及未逐项执行的边界见 [审查与验证报告](review.md)。发行继续使用当前用户 NSIS、普通权限安装、按需提权和官方 updater。
+最终版 `3.1.0` 以 `3.0.0` 为开发基线，目标见[架构](architecture.md#最终版开发目标)。只推送 dev，由维护者手动 PR 到 main；合并后现有工作流负责正式发布。既有验证证据及边界见 [审查与验证报告](review.md)。发行继续使用当前用户 NSIS、普通权限安装及按需提权。保留旧版官方 updater 所需的发布资产。
 
-更新专项实机验收：管理员运行 TUN/mixed 并依赖代理联网，确认外网下载/验签完成前不降权或停内核，交接后断开外网仍可安装；慢下载期间分别使用右上角 Quit/确认退出和托盘 Quit，确认窗口不冻结、下载取消、代理恢复；另测最小化到托盘继续下载、错误签名、交接失败保留原实例、正常安装后启动时无 --handoff 重放。不得以 MockIPC/单元测试代替这些实机结论。
+## 最终版专项验收
+
+以下为验收范围，已运行项目及限制见[验证报告](review.md)。在隔离的 Windows x64 环境使用测试配置，分别记录 UI、已安装程序及卸载后的结果。
+
+- 普通启动、登录自启、最小化、通知冷启动每次可见且只提示一次。取消后功能可用，设置可重开，退出再启动仍提示。托盘恢复、重复激活和内部权限交接不重复弹出。
+- 中文、英文及其他语言回退，浅深色、高对比度、缩放和窄窗口下检查真实渲染、切换中间帧、键盘焦点、链接目标与长按钮。未确认不能卸载，取消和预览无清理副作用，全程不叠加应用弹窗。
+- 下载路径验证依赖代理联网、断网、签名或摘要错误、用户取消、文件被替换及安装器取消。仅卸载路径断网可用，不下载或打开安装包。预装并运行 Sing Man 时检查其服务、内核、配置和代理保持不变。
+- 分别覆盖旧任务残留、同名无关任务、用户共享目录、代理快照损坏、UAC 拒绝、文件占用和重复操作。检查普通升级保留数据，最终版确认卸载后核对文件、注册表、快捷方式、进程与代理。重启登录超过 30 秒后复查旧任务及端口占用，不能将 10013 直接归因于 WinBox。
 
 ## 本地验证
 
@@ -20,12 +27,14 @@ node --test frontend/tests/logic.test.mjs
 git diff --check
 ```
 
-logic.test.mjs 直接加载 TypeScript，需支持类型擦除的 Node 22.18+ / 24+；CI 固定 Node 24.14.0。Rust 三个实机专项默认 ignored（两个核心测试、一个 UWP）：
+logic.test.mjs 直接加载 TypeScript，需支持类型擦除的 Node 22.18+ / 24+；CI 固定 Node 24.14.0。Rust 五个实机专项默认 ignored（两个核心测试、一个 UWP、一个不注册任务的 Windows 任务定义测试、一个联网获取并校验 Sing Man 正式版，仅在内存处理）：
 
 ```powershell
 $env:WINBOX_TEST_CORE='C:/path/to/sing-box.exe'
 cargo test --manifest-path src-tauri/Cargo.toml --locked --offline real_core_start_stop_restart_without_system_proxy -- --ignored --nocapture
 cargo test --manifest-path src-tauri/Cargo.toml --locked --offline real_native_api_panels_and_traffic -- --ignored --nocapture
+cargo test --manifest-path src-tauri/Cargo.toml --locked --offline task_requires_matching_windows_account -- --ignored
+cargo test --manifest-path src-tauri/Cargo.toml --locked --offline real_sing_man_release -- --ignored --nocapture
 cargo test --manifest-path src-tauri/Cargo.toml --locked --offline installed_uwp_apps_are_detected -- --ignored --nocapture
 ```
 
@@ -67,8 +76,8 @@ Rust 使用 [Swatinem/rust-cache v2.9.2](https://github.com/Swatinem/rust-cache/
 
 每次发布按改动范围验证：安装/升级/卸载和数据保留、真实三模式/启停/代理恢复、UWP保存、托盘/自启、WebView2缺失、错误签名/断网/回滚、浅深/缩放/键盘。迁移阶段关闭不等于未来版本可跳过这些常规发布检查。
 
-## 自更新测试
+## 最终版升级入口
 
-UI 回归包含缺失内核直接下载、网络/元数据错误、失败重试、进度归属、通道互斥、应用/内核共用更新弹窗版本/日志、Later/Escape/焦点恢复、长日志滚动与外部链接、确认版本与元数据不一致时拒绝安装。签名错误与重启状态使用 MockIPC 验证反馈，不代表真实签名安装已验证。
+旧版接收更新需使用已发布的旧 WinBox 客户端验证，单改最终版的版本号无法恢复已移除的查更逻辑。CI 继续产出签名和 latest.json。集成测试使用本地 HTTP 夹具验证旧客户端识别 3.1.0 并拒绝错误签名。正式签名安装需另验。
 
-可在临时 JSON 写入 `{"version":"3.0.0-alpha.1"}`，以 `npm exec --prefix frontend -- tauri build --no-bundle --config <JSON绝对路径> --target x86_64-pc-windows-msvc -- --locked` 构建低版本测试 EXE，不修改源码版本。先另存正常版本产物，因为二者共用 target 输出。打开低版本 EXE，启用 Pre-release updates，检查更新并核对弹窗，然后确认安装、重启后版本及用户数据。它会安装当前线上版本，并沿用用户数据目录；不是隔离的数据沙箱。低版本测试程序仅通过构建配置覆盖版本，仅用于当前用户安装版本之间的更新测试，不得用 alpha.3 全局安装包验证 alpha.4 原地升级。
+最终版设置的 App version 按钮仅打开引导。验证启动和点击均不请求旧版更新服务，内核升级、预发行通道、下载镜像、重试及更新日志继续可用。

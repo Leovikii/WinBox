@@ -276,7 +276,7 @@ fn normalize_digest(digest: &str) -> Result<String, UpdateError> {
     Ok(value.to_ascii_lowercase())
 }
 
-fn sha256_reader<R: Read>(reader: &mut R) -> io::Result<String> {
+pub(crate) fn sha256_reader<R: Read>(reader: &mut R) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {

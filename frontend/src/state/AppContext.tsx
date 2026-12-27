@@ -112,12 +112,6 @@ interface AppContextValue {
   confirmReset: () => Promise<void>
 
   programLocalVer: string
-  programRemoteVer: string
-  programUpdateState: UpdateState
-  programDownloadProgress: number
-  programChangelog: string
-  checkProgramUpdate: () => Promise<void>
-  performProgramUpdate: () => Promise<void>
   isChangingUpdateChannel: boolean
 
   accentColor: string
@@ -238,10 +232,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [editorError, setEditorError] = useState('')
 
   const [programLocalVer, setProgramLocalVer] = useState('Unknown')
-  const [programRemoteVer, setProgramRemoteVer] = useState('Unknown')
-  const [programUpdateState, setProgramUpdateStateValue] = useState<UpdateState>('idle')
-  const [programDownloadProgress, setProgramDownloadProgress] = useState(0)
-  const [programChangelog, setProgramChangelog] = useState('')
 
   const [accentColor, setAccentColor] = useState('#0090FF')
   const [themeMode, setThemeModeState] = useState(initialTheme)
@@ -254,8 +244,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const defaultModePersisted = useRef(false)
   const updateStateRef = useRef(updateState)
-  const programUpdateStateRef = useRef(programUpdateState)
-  const programUpdateCheckInFlight = useRef(false)
   const kernelUpdateInFlight = useRef(false)
   const updateChannelChanging = useRef(false)
   const [isChangingUpdateChannel, setIsChangingUpdateChannel] = useState(false)
@@ -265,10 +253,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setUpdateState = useCallback((state: UpdateState) => {
     updateStateRef.current = state
     setUpdateStateValue(state)
-  }, [])
-  const setProgramUpdateState = useCallback((state: UpdateState) => {
-    programUpdateStateRef.current = state
-    setProgramUpdateStateValue(state)
   }, [])
 
   const setErrorAlert = useCallback((message: string) => {
@@ -415,7 +399,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }),
       EventsOn<number>('download-progress', (progress) => {
         if (updateStateRef.current === 'updating') setDownloadProgress(progress)
-        if (programUpdateStateRef.current === 'updating') setProgramDownloadProgress(progress)
       }),
       EventsOn<string>('onAppLog', (line) => {
         logRevision.current++
@@ -599,7 +582,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [ipv6Enabled, setErrorAlert])
 
   const handlePreReleaseToggle = useCallback(async () => {
-    if (updateChannelChanging.current || kernelUpdateInFlight.current || programUpdateCheckInFlight.current || programUpdateStateRef.current === 'updating') return
+    if (updateChannelChanging.current || kernelUpdateInFlight.current) return
     updateChannelChanging.current = true
     setIsChangingUpdateChannel(true)
     try {
@@ -608,14 +591,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (result !== 'Success') throw new Error(result)
       setPreRelease(next)
       setUpdateState('idle')
-      setProgramUpdateState('idle')
     } catch (error) {
       setErrorAlert(error instanceof Error ? error.message : String(error))
     } finally {
       updateChannelChanging.current = false
       setIsChangingUpdateChannel(false)
     }
-  }, [preRelease, setErrorAlert, setProgramUpdateState, setUpdateState])
+  }, [preRelease, setErrorAlert, setUpdateState])
 
   const handleLogLevelChange = useCallback(async (level: string) => {
     const result = await Backend.SetLogConfig(level, logToFile)
@@ -790,7 +772,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [appLogContent, setErrorAlert])
 
   const checkUpdate = useCallback(async () => {
-    if (kernelUpdateInFlight.current || updateChannelChanging.current || programUpdateStateRef.current === 'updating') return
+    if (kernelUpdateInFlight.current || updateChannelChanging.current) return
     kernelUpdateInFlight.current = true
     setUpdateState('checking')
     setErrorAlert('')
@@ -812,7 +794,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [coreExists, localVer, setErrorAlert, setUpdateState])
 
   const performUpdate = useCallback(async () => {
-    if (kernelUpdateInFlight.current || updateChannelChanging.current || programUpdateStateRef.current === 'updating') return
+    if (kernelUpdateInFlight.current || updateChannelChanging.current) return
     kernelUpdateInFlight.current = true
     setUpdateState('updating')
     setDownloadProgress(0)
@@ -930,48 +912,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!editorInFlight.current && type !== editingType) await loadOverrideEditor(type)
   }, [editingType, loadOverrideEditor])
 
-  const checkProgramUpdate = useCallback(async () => {
-    if (programUpdateCheckInFlight.current || updateChannelChanging.current || programUpdateStateRef.current === 'updating') return
-    programUpdateCheckInFlight.current = true
-    setProgramUpdateState('checking')
-    try {
-      let localVersion = programLocalVer
-      if (!isVersion(localVersion)) {
-        localVersion = await Backend.getProductVersion()
-        if (!isVersion(localVersion)) throw new Error('Could not read the application version')
-        setProgramLocalVer(localVersion)
-      }
-      const result = await Backend.CheckProgramUpdate()
-      if (!isVersion(result.version)) throw new Error('The release service returned an invalid application version')
-      setProgramRemoteVer(result.version)
-      setProgramChangelog(result.changelog || 'No changelog provided.')
-      setProgramUpdateState(isNewerVersion(result.version, localVersion) ? 'available' : 'latest')
-    } catch (error) {
-      const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Update Check Failed')
-      setErrorAlert(message)
-      setProgramUpdateState('error')
-    } finally {
-      programUpdateCheckInFlight.current = false
-    }
-  }, [programLocalVer, setErrorAlert, setProgramUpdateState])
-
-  const performProgramUpdate = useCallback(async () => {
-    if (programUpdateCheckInFlight.current || updateChannelChanging.current || updateStateRef.current === 'updating' || programUpdateStateRef.current === 'updating') return
-    setProgramUpdateState('updating')
-    setProgramDownloadProgress(0)
-    setErrorAlert('')
-    try {
-      const result = await Backend.UpdateProgram(mirrorEnabled ? mirrorUrl : '', programRemoteVer)
-      if (result !== 'Success') throw new Error(result)
-      setProgramUpdateState('success')
-    } catch (error) {
-      const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Update Failed')
-      setErrorAlert(message)
-      setProgramUpdateState('error')
-    }
-  }, [programRemoteVer, mirrorEnabled, mirrorUrl, setErrorAlert, setProgramUpdateState])
+  useEffect(() => {
+    void Backend.getProductVersion().then(setProgramLocalVer).catch(() => setProgramLocalVer('Unknown'))
+  }, [])
 
   const setThemeColor = useCallback(async (color: string) => {
     setAccentColor(color)
@@ -1030,22 +973,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [elevated, setErrorAlert, uwpSelectedSIDs])
 
   const continueHandoff = useCallback(async () => {
-    const updating = initialHandoff?.kind === 'update'
-    if (updating) {
-      setProgramRemoteVer(initialHandoff.version)
-      setProgramUpdateState('updating')
-      setProgramDownloadProgress(0)
-    }
     try {
-      if (updating) setProgramLocalVer(await Backend.getProductVersion())
       await Backend.ContinueHandoff()
-      if (updating) setProgramUpdateState('success')
-      else setInitialHandoff(null)
+      setInitialHandoff(null)
     } catch (error) {
-      if (updating) setProgramUpdateState('error')
       setErrorAlert(error instanceof Error ? error.message : String(error))
     }
-  }, [initialHandoff, setErrorAlert, setProgramUpdateState])
+  }, [setErrorAlert])
 
   const authorize = useCallback(async () => {
     if (authorizationInFlight.current) return
@@ -1105,8 +1039,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     localVer, remoteVer, kernelChangelog, updateState, downloadProgress, checkUpdate, performUpdate, showEditor, setShowEditor,
     editingType, editorContent, setEditorContent, editorDefaultContent, isEditorChanged, saveBtnText, showResetConfirm,
     setShowResetConfirm, editorError, editorBusy, switchEditorTab, openEditor, saveEditor, confirmReset,
-    programLocalVer, programRemoteVer, programUpdateState, programDownloadProgress, programChangelog, checkProgramUpdate,
-    performProgramUpdate, isChangingUpdateChannel, accentColor, themeMode, isDark, setThemeColor, setThemeMode,
+    programLocalVer, isChangingUpdateChannel, accentColor, themeMode, isDark, setThemeColor, setThemeMode,
     uwpApps, uwpSelectedSIDs, uwpLoading, uwpSaving, uwpHasChanges, loadUwpApps, toggleUwpApp, selectAllUwp,
     deselectAllUwp, saveExemptions,
   }), [
@@ -1117,8 +1050,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     handleMirrorToggle, handlePreReleaseToggle, handleServiceToggle, handleSwitchMode, handleRestartCore,
     initialized, retryInitialization, isDark, isEditorChanged, isManageProfilesChanged, isProcessing, isModeSaving, isSavingProfiles,
     isUpdatingProfile, loadUwpApps, localVer, manageProfilesError, manageProfilesList, mirrorEnabled,
-    mirrorUrl, msg, openEditor, openManageProfiles, performProgramUpdate, performUpdate, preRelease, profiles,
-    programChangelog, programDownloadProgress, programLocalVer, programRemoteVer, programUpdateState, refreshData,
+    mirrorUrl, msg, openEditor, openManageProfiles, performUpdate, preRelease, profiles,
+    programLocalVer, refreshData,
     remoteVer, kernelChangelog, removeProfileFromManageList, isChangingUpdateChannel, saveBtnText, saveEditor, saveExemptions, setEditorContent,
     setErrorAlert, showEditor, showErrorAlert, showManageProfilesModal, showResetConfirm,
     statusColor, statusText, switchEditorTab, switchProfile, sysProxy, themeMode, tunMode, updateActiveProfile,

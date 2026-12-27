@@ -97,6 +97,40 @@ const visibleOverflow = () => page.evaluate(() => [...document.querySelectorAll(
   .filter(e => e.checkVisibility() && !e.closest('[inert]') && e.getBoundingClientRect().width > 0 && e.scrollWidth > e.clientWidth + 2)
   .map(e => e.textContent))
 try {
+  for (const [locale, width, height] of [['en-US',400,720],['zh-CN',400,720],['zh-TW',320,640],['de-DE',320,640]]) {
+    const zh = locale.startsWith('zh')
+    const test = await browser.newPage({ locale, viewport: { width, height }, forcedColors: locale === 'zh-TW' ? 'active' : 'none' })
+    if (locale === 'de-DE') await test.addInitScript(() => localStorage.setItem('themeMode', 'dark'))
+    await test.addInitScript(initScript)
+    await test.goto(baseURL + '/?scenario=final')
+    const dialog = test.getByRole('dialog')
+    await dialog.waitFor()
+    await test.waitForTimeout(100)
+    await test.screenshot({ path: resolve(evidence, locale + '-enter.png') })
+    await test.waitForTimeout(350)
+    const buttons = dialog.locator('.product-dialog-footer button')
+    check(locale + ' startup prompt, confirmation and focus', await buttons.count() === 3 && await buttons.first().isDisabled() && await buttons.nth(1).isDisabled() && await buttons.last().evaluate(e=>e===document.activeElement))
+    check(locale + ' single dialog with visible actions', await dialog.count() === 1 && await buttons.evaluateAll(nodes => nodes.every(e=>e.getBoundingClientRect().bottom <= innerHeight && e.scrollWidth<=e.clientWidth+1)))
+    await test.screenshot({ path: resolve(evidence, locale + '-final.png') })
+    await dialog.getByText(zh ? '在 GitHub 上预览' : 'Preview Sing Man on GitHub').click()
+    check(locale + ' preview only', await test.evaluate(()=>window.visualTest.calls.includes('https://github.com/Leovikii/sing-man') && !window.visualTest.calls.includes('uninstall_winbox')))
+    await dialog.locator('label').last().click()
+    for (const i of [0,1]) {
+      await buttons.nth(i).click()
+      await buttons.nth(i).waitFor()
+      await test.waitForFunction(i=>window.visualTest.calls.includes(i?'only':'download'),i,{timeout:3000})
+      check(locale + ' inline failure ' + i, await dialog.count() === 1)
+    }
+    await buttons.last().click()
+    await dialog.waitFor({state:'hidden'})
+    await test.reload()
+    await dialog.waitFor()
+    check(locale + ' startup resets consent',await buttons.first().isDisabled())
+    await test.waitForTimeout(300)
+    await test.keyboard.press('Escape')
+    await dialog.waitFor({state:'hidden'})
+    await test.close()
+  }
   // Inspect startup before the module runs, and the first React commit (not just settled UI).
   for (const [mode, system] of [['light', 'dark'], ['dark', 'light'], ['system', 'light'], ['system', 'dark'], ['invalid', 'dark'], ['blocked', 'dark']]) {
     const startup = await browser.newContext({ viewport: { width: 400, height: 720 }, colorScheme: system })
@@ -517,6 +551,7 @@ try {
   await page.getByRole('switch', { name: 'Download proxy' }).click()
   await settle()
   check('collapsed mirror edit is inert', await page.locator('.mirror-edit').evaluate(e => e.inert))
+  await button('Check').click(); await settle()
   await button('Update').click()
   await settle()
   await capture('changelog-light')
@@ -624,10 +659,10 @@ try {
     }
   }
   await scroll.evaluate(e => { e.scrollTop = 0 })
-  await page.evaluate(() => window.visualTest.holdNext('update_program'))
+  await page.evaluate(() => window.visualTest.holdNext('update_kernel'))
   await button('Update').click()
   await button('Update now').click()
-  const progress = page.getByRole('progressbar', { name: 'Application download' })
+  const progress = page.getByRole('progressbar', { name: 'Kernel download' })
   await progress.waitFor()
   for (const value of [0, 50, 100]) {
     await page.evaluate(value => window.visualTest.emit('download-progress', value), value)
@@ -724,7 +759,7 @@ try {
     await capture(`dashboard-${scenario}`)
     check(`${scenario} state has a recovery action`, await button(scenario === 'empty' ? 'Add profile' : 'Install kernel').isVisible())
   }
-  // Kernel installation and both updater failure paths use the exact production IPC adapters.
+  // Kernel installation and retirement use the exact production IPC adapters.
   await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'none', colorScheme: 'light' });
   await page.setViewportSize({ width: 400, height: 720 });
   const kernelRow = page.locator('.setting-row').filter({ hasText: 'Kernel version' });
@@ -794,46 +829,10 @@ try {
   await button('Update now').click(); await settle();
   check('confirmed kernel update installs and refreshes actual version', (await kernelRow.innerText()).includes('1.14.1') && await kernelRow.getByRole('button', {name:'Updated'}).isVisible());
 
-  await openUpdateSettings('unknown-program');
-  check('unknown application version is a visible failure rather than Latest', await programRow.getByRole('button', { name: 'Failed' }).isVisible() && await page.getByText('Could not read the application version', { exact: true }).isVisible());
-  await dismissError();
-  await page.evaluate(() => { window.visualTest.setProgramVersion('3.0.0-alpha.3'); window.visualTest.setProgramRelease('invalid') });
-  await programRow.getByRole('button', { name: 'Failed' }).click(); await settle();
-  check('invalid application release is not Latest', await programRow.getByRole('button', { name: 'Failed' }).isVisible() && await page.getByText('The release service returned an invalid application version', { exact: true }).isVisible());
-  await dismissError();
-  await page.evaluate(() => { window.visualTest.setProgramRelease('3.0.0-alpha.4', 'Visual regression fixture.\n\n[Release details](https://example.com/release) [unsafe](javascript:alert%281%29)'); window.visualTest.failNext('check_program_update', 'The release service returned HTTP 429') });
-  await programRow.getByRole('button', { name: 'Failed' }).click(); await settle();
-  check('application check shows server failure', await page.getByText('The release service returned HTTP 429', { exact: true }).isVisible());
-  await dismissError();
-  await page.evaluate(() => window.visualTest.holdNext('check_program_update'));
-  await programRow.getByRole('button', { name: 'Failed' }).click();
-  await page.waitForTimeout(3200);
-  check('old failure timer cannot reset a pending retry', await programRow.getByRole('button', { name: 'Checking' }).isDisabled() && await preReleaseSwitch.isDisabled());
-  await page.evaluate(() => window.visualTest.release()); await settle();
-  await programRow.getByRole('button', { name: 'Update' }).click(); await settle();
-  check('update dialog shows version and changelog', await page.getByRole('dialog', { name: "Update WinBox" }).isVisible() && await page.getByText('Visual regression fixture.', { exact: true }).isVisible());
-  await page.getByRole('link', { name: 'Release details' }).click();
-  check('changelog links open externally without navigating the app', await page.evaluate(() => window.visualTest.calls.includes('open_url')) && await page.getByRole('dialog').isVisible());
-  check('unsafe changelog link is plain text', await page.getByRole('link', { name: 'unsafe' }).count() === 0);
-  await button('Later').click(); await settle();
-  check('Later does not start installation and restores focus', await page.evaluate(() => !window.visualTest.calls.includes('update_program')) && await programRow.getByRole('button').evaluate(e => e === document.activeElement));
-  await programRow.getByRole('button').click(); await settle();
-  await page.keyboard.press('Escape'); await settle();
-  check('Escape closes update dialog without installation', await page.getByRole('dialog').count() === 0 && await page.evaluate(() => !window.visualTest.calls.includes('update_program')));
-  await programRow.getByRole('button').click(); await settle();
-  await page.evaluate(() => { window.visualTest.holdNext('update_program'); window.visualTest.failNext('update_program', 'Signature verification failed') });
-  await button('Update now').click();
-  await page.getByRole('progressbar', { name: 'Application download' }).waitFor();
-  check('program install locks channel and kernel download', await preReleaseSwitch.isDisabled() && await kernelRow.getByRole('button').isDisabled());
-  await page.evaluate(() => window.visualTest.release()); await settle();
-  check('program signature failure is visible and retryable', await programRow.getByRole('button', {name:'Failed'}).isEnabled() && await page.getByText('Signature verification failed', {exact:true}).isVisible());
-  await dismissError();
-  await programRow.getByRole('button', {name:'Failed'}).click(); await settle();
-  await programRow.getByRole('button', {name:'Update'}).click(); await settle();
-  await button('Update now').click(); await settle();
-  check('program update retry reaches restart state', await programRow.getByRole('button', {name:'Restarting'}).isDisabled());
-  check('one program install per confirmation', await page.evaluate(() => window.visualTest.calls.filter(x=>x==='update_program').length) === 2);
-
+  await openUpdateSettings();
+  await programRow.getByRole('button').click(); await settle()
+  check('app version opens final prompt without update requests', await page.locator('.final-dialog').isVisible() && !await page.evaluate(() => window.visualTest.calls.includes('check_program_update')))
+  await page.keyboard.press('Escape'); await settle()
   await openUpdateSettings();
   await page.evaluate(() => window.visualTest.setKernelRelease('v1.15.0-alpha.7', '## Changes\n\n' + Array.from({length:40}, (_,i) => `- Improvement ${i}`).join('\n')));
   await kernelRow.getByRole('button', {name:'Check',exact:true}).click(); await settle();

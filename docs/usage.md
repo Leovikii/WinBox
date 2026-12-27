@@ -6,9 +6,20 @@
 
 Download the Windows AMD64/x64 installer from [Releases](https://github.com/Leovikii/WinBox/releases). ARM64 is not supported. The installer uses your Windows account and opens WinBox when installation finishes. WebView2 is required; the installer offers its installation if missing.
 
-The default install location is `%LOCALAPPDATA%\Programs\WinBox`. Check for application and sing-box core updates in Settings. Enable **Pre-release updates** to include beta releases alongside stable releases; the highest semantic version wins, so 3.0.0 supersedes 3.0.0-rc.1. Disable it to check stable releases only. Application updates preserve user data.
+The default install location is `%LOCALAPPDATA%\Programs\WinBox`.
 
-WinBox 3.0 requires **sing-box 1.14 or newer**. Update an older core in Settings before connecting.
+### Moving to [Sing Man](https://github.com/Leovikii/sing-man)
+
+WinBox 3.1.0 is the final release. The startup dialog appears on every launch, including sign-in. The GitHub link opens a preview in your browser. Choose **Cancel** to keep using WinBox and save any subscription URLs and local profiles. Open **Settings → App version → Sing Man** whenever you are ready.
+
+Both uninstall choices permanently delete WinBox data after you check the confirmation box. Recreate your profiles in Sing Man yourself.
+
+- **Download Sing Man and uninstall WinBox** verifies the latest stable Windows x64 installer, saves it to Downloads, then removes WinBox and opens the installer. If installation is cancelled, the file stays in Downloads. Make sure you can reconnect without WinBox before proceeding.
+- **Uninstall WinBox only** works offline. Choose it if Sing Man is already installed. WinBox does not check for existing installations.
+
+**Pre-release updates** applies only to the sing-box kernel. WinBox no longer checks for application updates.
+
+WinBox 3.1 requires **sing-box 1.14 or newer**. Update an older core in Settings before connecting.
 
 If a download fails, check your network or configure **Download proxy** in Settings, then retry.
 
@@ -22,7 +33,7 @@ TUN and Mixed request administrator approval, then restart WinBox and connect. U
 
 With **Smart** auto-connect, **Detecting** means the network check is in progress, **Standby** means the check found direct access and no automatic connection is needed, and **Net Timeout** means the network readiness check timed out. **Always** skips the smart check; **Off** disables automatic connection.
 
-Sign-in startup stays minimized. When TUN or Mixed needs approval, WinBox waits instead of opening a UAC prompt automatically. Open it from the tray or notification and click **Start**. Notifications may be hidden by Windows notification settings or Do Not Disturb.
+Sign-in startup opens the final prompt. When TUN or Mixed needs approval, WinBox waits instead of opening a UAC prompt automatically. Open it from the tray or notification and click **Start**. Notifications may be hidden by Windows notification settings or Do Not Disturb.
 
 ## Web UI and inbound settings
 
@@ -34,11 +45,11 @@ The default mixed inbound listens only on `127.0.0.1:7893`, so other LAN devices
 
 Profiles, settings, logs, WebView data, and the downloaded core are stored in `%LOCALAPPDATA%\com.leovikii.winbox`. Exit WinBox before backing up this folder.
 
-Choose **Quit** from the tray menu before uninstalling so WinBox can stop its core and restore the system proxy it owns. Uninstall selects **Delete app data** by default; clear this option to retain your profiles and settings.
+Choose **Quit** from the tray menu before uninstalling through Windows so WinBox can stop its core and restore the system proxy it owns. The standard Windows uninstaller selects **Delete app data** by default; clear this option to retain your profiles and settings.
 
 ## Upgrading from alpha.3 or earlier
 
-The current installation model does not support an in-place upgrade from alpha.3. Back up any profiles you need, disable startup in the old app, and exit it. Uninstall the old version and remove its remaining WinBox user data before installing the current version. Import your subscriptions again. Old installations and startup tasks are not automatically migrated.
+The current installation model does not support an in-place upgrade from alpha.3. Back up any profiles you need, disable startup in the old app, and exit it. Uninstall the old version and remove its remaining WinBox user data before installing the current version. Import your subscriptions again. Final removal checks the historical WinBoxAutostart task for this account and uses it to locate recognizable portable files. Other copies and unrecognized files may require manual cleanup.
 
 ## Getting help
 

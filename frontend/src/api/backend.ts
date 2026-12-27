@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 export interface ProfileDto {
@@ -10,7 +10,7 @@ export interface ProfileDto {
   [key: string]: unknown
 }
 
-export type HandoffAction = { kind: 'connect'; tunMode: boolean; sysProxy: boolean } | { kind: 'uwp'; selected: string[]; resume?: [boolean, boolean] | null } | { kind: 'update'; version: string; signature: string }
+export type HandoffAction = { kind: 'connect'; tunMode: boolean; sysProxy: boolean } | { kind: 'uwp'; selected: string[]; resume?: [boolean, boolean] | null }
 
 export type StartupStatus = 'Detecting' | 'Standby' | 'Net Timeout' | null
 
@@ -171,10 +171,6 @@ export const CheckUpdate = () => invokeOrThrow<ReleaseUpdateDto>('check_update')
 export const UpdateKernel = (mirror: string, expectedVersion: string | null) =>
   invokeOrThrow<string>('update_kernel', { mirror, expectedVersion })
 
-export const CheckProgramUpdate = () => invokeOrThrow<ReleaseUpdateDto>('check_program_update')
-
-export const UpdateProgram = (mirror: string, expectedVersion: string) =>
-  invokeOrThrow<string>('update_program', { mirror, expectedVersion })
 
 export const getProductVersion = () =>
   invokeOrThrow<string>('get_product_version')
@@ -192,7 +188,14 @@ export const MinimizeToTray = () =>
   invokeOrThrow<void>('minimize_to_tray')
 
 export const Quit = () => invoke<void>('quit')
-export const FrontendReady = () => invokeOrThrow<void>('frontend_ready')
+export const FrontendReady = () => invokeOrThrow<{ prompt: boolean; chinese: boolean }>('frontend_ready')
+
+export const Uninstall = (download: boolean, onProgress: (percent: number) => void) => {
+  const progress = new Channel<number>()
+  progress.onmessage = onProgress
+  return invokeOrThrow<void>('uninstall_winbox', { download, progress })
+}
+export const CancelDownload = () => invokeOrThrow<void>('cancel_sing_man_download')
 
 export const SetWindowTheme = (mode: string) =>
   invokeOrThrow<void>('set_window_theme', { mode })

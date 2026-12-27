@@ -25,20 +25,19 @@ pub enum Action {
         selected: Vec<String>,
         resume: Option<(bool, bool)>,
     },
-    Update {
-        version: String,
-        signature: String,
-        #[serde(skip)]
-        bytes: std::sync::Arc<Vec<u8>>,
+    RemoveTask,
+    Uninstall {
+        package: Option<crate::retirement::Package>,
     },
 }
 impl Action {
     pub fn elevated(&self) -> bool {
-        !matches!(self, Self::Update { .. })
+        !matches!(self, Self::Uninstall { .. })
     }
 }
 #[derive(Default)]
 pub struct HandoffState {
+    pub internal: bool,
     pub busy: std::sync::atomic::AtomicBool,
     pub initial: Mutex<Option<Action>>,
     pub pending_mode: Mutex<Option<(bool, bool)>>,
@@ -70,18 +69,6 @@ fn timeouts(stream: &TcpStream) -> io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))
 }
 
-fn read_update_bytes(stream: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut length = [0; 8];
-    stream.read_exact(&mut length)?;
-    let length = u64::from_le_bytes(length);
-    if length == 0 || length > crate::program_update::MAX_BYTES as u64 {
-        return Err(io::Error::other("Invalid update package size"));
-    }
-    let mut bytes = vec![0; length as usize];
-    stream.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
 pub fn receive() -> io::Result<Option<Action>> {
     let args: Vec<String> = std::env::args().collect();
     let Some(index) = args.iter().position(|arg| arg == "--handoff") else {
@@ -106,12 +93,21 @@ pub fn receive() -> io::Result<Option<Action>> {
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
     timeouts(&stream)?;
     write_message(&mut stream, &(std::process::id(), secret))?;
-    let mut action: Action = read_message(&mut stream)?;
+    let action: Action = read_message(&mut stream)?;
     if action.elevated() != elevated {
         return Err(io::Error::other("Incorrect handoff privileges"));
     }
-    if let Action::Update { bytes, .. } = &mut action {
-        *bytes = std::sync::Arc::new(read_update_bytes(&mut stream)?);
+    // Cleanup workers never become a second GUI instance.
+    let result = match &action {
+        Action::RemoveTask => Some(crate::platform::cleanup::remove_task()),
+        Action::Uninstall { package } => {
+            Some(crate::platform::cleanup::uninstall(package.as_ref()))
+        }
+        _ => None,
+    };
+    if let Some(result) = result {
+        write_message(&mut stream, &result.is_ok())?;
+        std::process::exit(i32::from(result.is_err()));
     }
     let parent_process = privileges::ParentProcess::open(parent)?;
     write_message(&mut stream, &true)?;
@@ -123,6 +119,46 @@ pub fn receive() -> io::Result<Option<Action>> {
     // becomes required, build the replacement window before committing this handoff.
     parent_process.wait()?;
     Ok(Some(action))
+}
+
+pub(crate) fn connect(action: Action) -> io::Result<TcpStream> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let secret = uuid::Uuid::new_v4().to_string();
+    let args = format!(
+        "--handoff {} {} {}",
+        listener.local_addr()?.port(),
+        std::process::id(),
+        secret
+    );
+    let child = privileges::launch_self(&args, action.elevated())?;
+    privileges::verify_peer(child, action.elevated())?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                timeouts(&stream)?;
+                let (pid, proof): (u32, String) = read_message(&mut stream)?;
+                if pid != child || proof != secret {
+                    return Err(io::Error::other("Invalid handoff response"));
+                }
+                write_message(&mut stream, &action)?;
+                if !read_message::<bool>(&mut stream)? {
+                    return Err(io::Error::other("New instance is not ready"));
+                }
+                return Ok(stream);
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "The new WinBox instance did not become ready; the original instance is still available"));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 pub async fn begin(app: AppHandle, action: Action) -> Result<(), String> {
@@ -137,48 +173,7 @@ pub async fn begin(app: AppHandle, action: Action) -> Result<(), String> {
         state.busy.store(false, Ordering::Release);
         return Err("WinBox is exiting".into());
     }
-    let worker = tauri::async_runtime::spawn_blocking(move || -> io::Result<TcpStream> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        listener.set_nonblocking(true)?;
-        let secret = uuid::Uuid::new_v4().to_string();
-        let args = format!(
-            "--handoff {} {} {}",
-            listener.local_addr()?.port(),
-            std::process::id(),
-            secret
-        );
-        let child = privileges::launch_self(&args, action.elevated())?;
-        privileges::verify_peer(child, action.elevated())?;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    timeouts(&stream)?;
-                    let (pid, proof): (u32, String) = read_message(&mut stream)?;
-                    if pid != child || proof != secret {
-                        return Err(io::Error::other("Invalid handoff response"));
-                    }
-                    write_message(&mut stream, &action)?;
-                    if let Action::Update { bytes, .. } = &action {
-                        stream.write_all(&(bytes.len() as u64).to_le_bytes())?;
-                        stream.write_all(bytes)?;
-                    }
-                    if !read_message::<bool>(&mut stream)? {
-                        return Err(io::Error::other("New instance is not ready"));
-                    }
-                    return Ok(stream);
-                }
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(50))
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Err(io::Error::new(io::ErrorKind::TimedOut, "The new WinBox instance did not become ready; the original instance is still available")),
-                Err(error) => return Err(error),
-            }
-        }
-    })
-    .await;
+    let worker = tauri::async_runtime::spawn_blocking(move || connect(action)).await;
     drop(operation);
     let result = match worker {
         Ok(Ok(mut stream)) => {
@@ -214,24 +209,6 @@ pub async fn begin(app: AppHandle, action: Action) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn update_handoff_has_bounded_binary_payload() {
-        let mut framed = 3_u64.to_le_bytes().to_vec();
-        framed.extend_from_slice(b"exe");
-        assert_eq!(read_update_bytes(&mut framed.as_slice()).unwrap(), b"exe");
-        for length in [0, crate::program_update::MAX_BYTES as u64 + 1, u64::MAX] {
-            assert!(read_update_bytes(&mut length.to_le_bytes().as_slice()).is_err());
-        }
-        assert!(read_update_bytes(&mut 3_u64.to_le_bytes().as_slice()).is_err());
-        let action = Action::Update {
-            version: "3.0.0-beta.1".into(),
-            signature: "signed".into(),
-            bytes: std::sync::Arc::new(b"exe".to_vec()),
-        };
-        let wire = serde_json::to_value(&action).unwrap();
-        assert!(wire.get("bytes").is_none());
-        assert!(!action.elevated());
-    }
     #[test]
     fn accepted_handoff_stream_waits_for_delayed_peer() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

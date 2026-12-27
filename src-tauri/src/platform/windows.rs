@@ -9,6 +9,10 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+pub fn chinese_ui() -> bool {
+    unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 4 }
+}
+
 pub const CORE_EXECUTABLE_NAME: &str = "sing-box.exe";
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -790,7 +794,7 @@ fn validate_uwp_sid(value: &str) -> io::Result<()> {
     }
 }
 
-fn registry_value_utf16(key: &str, name: &str) -> Option<String> {
+pub(super) fn registry_value_utf16(key: &str, name: &str) -> Option<String> {
     let key = key.strip_prefix(r"HKCU\").unwrap_or(key);
     let key_w: Vec<u16> = OsStr::new(key)
         .encode_wide()

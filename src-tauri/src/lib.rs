@@ -10,7 +10,7 @@ pub mod native_api;
 pub mod paths;
 #[cfg(windows)]
 pub mod platform;
-pub mod program_update;
+mod retirement;
 #[cfg(windows)]
 pub mod runtime;
 pub mod startup;
@@ -29,6 +29,15 @@ use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open-sing-man")) {
+        std::process::exit(i32::from(retirement::open_download().is_err()));
+    }
+    let context = tauri::generate_context!();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--purge-winbox-data")) {
+        std::process::exit(i32::from(
+            platform::cleanup::purge(&context.config().identifier).is_err(),
+        ));
+    }
     let initial = match handoff::receive() {
         Ok(action) => action,
         Err(error) => {
@@ -41,21 +50,13 @@ pub fn run() {
         std::thread::sleep(DELAY_START);
     }
 
-    let minimized = startup.minimized;
-    let mut context = tauri::generate_context!();
-    if matches!(initial, Some(handoff::Action::Update { .. })) {
-        // Only the authenticated ordinary-privilege receiver uses loopback HTTP.
-        // Normal startup retains HTTPS-only endpoints; the compiled signing key is unchanged.
-        context.config_mut().plugins.0.get_mut("updater").unwrap()
-            ["dangerousInsecureTransportProtocol"] = true.into();
-    }
     let app = tauri::Builder::default()
-        .manage(std::sync::Mutex::new(startup::StartupWindow::new(!minimized || startup.notification)))
+        .manage(std::sync::Mutex::new(startup::StartupWindow::new(true)))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let _ = commands::show(app.clone());
         }))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(retirement::Retirement::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_init_data,
             commands::authorize,
@@ -98,13 +99,14 @@ pub fn run() {
             commands::frontend_ready,
             commands::quit,
             commands::check_update,
-            commands::check_program_update,
+            retirement::cancel_sing_man_download,
             commands::update_kernel,
-            commands::update_program
+            retirement::uninstall_winbox
         ])
         .setup(move |app| {
             app.manage(startup);
             app.manage(handoff::HandoffState {
+                internal: initial.is_some(),
                 initial: std::sync::Mutex::new(initial.clone()),
                 ..Default::default()
             });

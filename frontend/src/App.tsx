@@ -4,6 +4,7 @@ import { ArrowLeft16Regular, Dismiss16Regular, Settings16Regular, Shield16Regula
 import { renderChangelog } from './utils/changelog'
 import * as Backend from './api/backend'
 import { useApp } from './state/AppContext'
+import { FinalDialog } from './components/FinalDialog'
 import Dashboard from './components/Dashboard'
 import { PageMotion } from './components/motion'
 import { ScrollArea } from './components/ScrollArea'
@@ -15,16 +16,25 @@ const SettingsPage = lazy(() => import('./components/SettingsPage'))
 
 export default function App() {
   const app = useApp()
+  const [prompt, setPrompt] = useState<boolean>()
+  const [chinese, setChinese] = useState(false)
+  const signaled = useRef(false)
+  useEffect(() => {
+    if (signaled.current) return
+    signaled.current = true
+    void Backend.FrontendReady().then(({ prompt, chinese }) => {
+      setChinese(chinese)
+      setPrompt(prompt)
+    }).catch(() => setPrompt(true))
+  }, [])
   const dangerStyle = useMemo(() => brandButtonStyle('#d13438', app.isDark), [app.isDark])
   const [showSettings, setShowSettings] = useState(false)
   const [settingsVisited, setSettingsVisited] = useState(false)
   const openSettings = () => { setSettingsVisited(true); setShowSettings(true) }
   const [showQuitConfirm, setShowQuitConfirm] = useState(false)
   const [showUwpModal, setShowUwpModal] = useState(false)
-  const [updateDialog, setUpdateDialog] = useState<'program' | 'kernel'>('program')
   const [showUpdateDialog, setShowUpdateDialog] = useState(false)
   const [rememberCloseChoice, setRememberCloseChoice] = useState(false)
-  const updateCheckStarted = useRef(false)
   const handoffStarted = useRef(false)
   const errorToastId = useRef<string | null>(null)
   const toastSequence = useRef(0)
@@ -54,13 +64,6 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (app.initialized && !app.showErrorAlert && !app.initialHandoff && !updateCheckStarted.current) {
-      updateCheckStarted.current = true
-      void app.checkProgramUpdate()
-    }
-  }, [app.checkProgramUpdate, app.initialized, app.initialHandoff, app.showErrorAlert])
-
-  useEffect(() => {
     if (!app.initialized || !app.initialHandoff || handoffStarted.current) return
     handoffStarted.current = true
     if (app.initialHandoff.kind === 'uwp') {
@@ -68,7 +71,6 @@ export default function App() {
       setShowUwpModal(true)
       void app.loadUwpApps(app.initialHandoff.selected).then(() => app.continueHandoff()).catch(reportBackendError)
     } else {
-      if (app.initialHandoff.kind === 'update') openSettings()
       void app.continueHandoff()
     }
   }, [app.initialized, app.initialHandoff])
@@ -86,7 +88,7 @@ export default function App() {
   useEffect(() => {
     if (!app.windowCloseRequested) return
     app.setWindowCloseRequested(false)
-    requestQuit()
+    if (prompt === false) requestQuit()
   }, [app.windowCloseRequested])
 
   const confirmMinimize = async () => {
@@ -109,8 +111,7 @@ export default function App() {
     }
   }
 
-  const kernelDialog = updateDialog === 'kernel'
-  const changelog = useMemo(() => renderChangelog(kernelDialog ? app.kernelChangelog : app.programChangelog), [kernelDialog, app.kernelChangelog, app.programChangelog])
+  const changelog = useMemo(() => renderChangelog(app.kernelChangelog), [app.kernelChangelog])
 
   const switchMode = async (target: { tunMode: boolean; sysProxy: boolean }) => {
     const result = await app.handleSwitchMode(target)
@@ -133,9 +134,7 @@ export default function App() {
             aria-label={showSettings ? 'Back to Home' : 'Settings'}
             onClick={() => showSettings ? setShowSettings(false) : openSettings()}
             className="winbox-window-button winbox-caption-button"
-          >
-            {app.programUpdateState === 'available' ? <span className="update-dot" aria-label="Update available" /> : null}
-          </Button>
+          />
           </Tooltip>
           <Tooltip content="Minimize" relationship="label"><Button appearance="subtle" icon={<Subtract16Regular />} aria-label="Minimize" onClick={() => void Backend.Minimize().catch(reportBackendError)} className="winbox-window-button winbox-caption-button" /></Tooltip>
           <Tooltip content="Close" relationship="label"><Button appearance="subtle" icon={<Dismiss16Regular />} aria-label="Close" onClick={requestQuit} className="winbox-window-button winbox-caption-button winbox-close-button" /></Tooltip>
@@ -156,17 +155,18 @@ export default function App() {
           <PageMotion visible appear>
             <div className="winbox-page winbox-page-settings">
               <Suspense fallback={<div className="page-loading"><Spinner size="tiny" label="Loading settings…" /></div>}>
-                <SettingsPage showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
+                <SettingsPage chinese={chinese} onMigration={() => setPrompt(true)} showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
                   onOpenUwp={() => { setShowUwpModal(true); void app.loadUwpApps() }}
-                  onCloseUwp={() => setShowUwpModal(false)} onOpenChangelog={kind => { setUpdateDialog(kind); setShowUpdateDialog(true) }} />
+                  onCloseUwp={() => setShowUwpModal(false)} onOpenChangelog={() => setShowUpdateDialog(true)} />
               </Suspense>
             </div>
           </PageMotion>
         </Activity> : null}
       </main>
 
+      <FinalDialog open={!!prompt} chinese={chinese} onClose={() => setPrompt(false)} />
       <ProductDialog
-        open={app.permissionDialog !== null}
+        open={prompt === false && app.permissionDialog !== null}
         title="Administrator permission"
         busy={app.authorizing}
         onOpenChange={open => { if (!open && !app.authorizing) app.setPermissionDialog(null) }}
@@ -203,20 +203,20 @@ export default function App() {
 
       <ProductDialog
         open={showUpdateDialog}
-        title={kernelDialog ? 'Update sing-box' : 'Update WinBox'}
+        title="Update sing-box"
         onOpenChange={setShowUpdateDialog}
         width="md"
         footer={(
           <div className="dialog-actions-stretch">
-            <Button appearance="primary" className="winbox-primary-button winbox-dialog-button" disabled={app.isChangingUpdateChannel || ['checking', 'updating'].includes(app.updateState) || ['checking', 'updating'].includes(app.programUpdateState)} onClick={() => { setShowUpdateDialog(false); openSettings(); void (kernelDialog ? app.performUpdate() : app.performProgramUpdate()) }}>
+            <Button appearance="primary" className="winbox-primary-button winbox-dialog-button" disabled={app.isChangingUpdateChannel || ['checking', 'updating'].includes(app.updateState)} onClick={() => { setShowUpdateDialog(false); openSettings(); void app.performUpdate() }}>
               Update now
             </Button>
             <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => setShowUpdateDialog(false)}>Later</Button>
           </div>
         )}
       >
-        <p>{kernelDialog ? app.localVer : app.programLocalVer} → {kernelDialog ? app.remoteVer : app.programRemoteVer}</p>
-        <ScrollArea key={updateDialog} maxHeight="45vh" style={{ minHeight: 0 }}><div className="markdown-body" onClick={(event) => {
+        <p>{app.localVer} → {app.remoteVer}</p>
+        <ScrollArea maxHeight="45vh" style={{ minHeight: 0 }}><div className="markdown-body" onClick={(event) => {
           const link = (event.target as Element).closest('a')
           if (!link) return
           event.preventDefault()

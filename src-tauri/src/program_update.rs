@@ -1,4 +1,4 @@
-//! Feed the authenticated handoff's in-memory package to the official updater.
+//! Local release fixture for testing earlier clients against the final updater format.
 //! Its public API requires HTTP for check/download; no external network or disk cache.
 use std::{io, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
