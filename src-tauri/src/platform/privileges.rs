@@ -86,6 +86,39 @@ fn same_user(other: HANDLE) -> io::Result<()> {
     }
     Ok(())
 }
+pub(super) fn current_user_matches(account: &str) -> io::Result<bool> {
+    use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+    let current = token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
+    let user = information(current.0, TokenUser)?;
+    let name = wide(std::ffi::OsStr::new(account));
+    let mut sid = PSID::default();
+    unsafe {
+        let expected = (*(user.as_ptr().cast::<TOKEN_USER>())).User.Sid;
+        if account.starts_with("S-1-") {
+            ConvertStringSidToSidW(PCWSTR(name.as_ptr()), &mut sid).map_err(err)?;
+            let same = EqualSid(expected, sid).is_ok();
+            let _ = LocalFree(Some(HLOCAL(sid.0)));
+            return Ok(same);
+        }
+        let mut buffer = [0usize; 16];
+        let mut size = std::mem::size_of_val(&buffer) as u32;
+        let mut domain = [0u16; 256];
+        let mut length = domain.len() as u32;
+        sid = PSID(buffer.as_mut_ptr().cast());
+        LookupAccountNameW(
+            None,
+            PCWSTR(name.as_ptr()),
+            Some(sid),
+            &mut size,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut length,
+            &mut SID_NAME_USE::default(),
+        )
+        .map_err(err)?;
+        Ok(EqualSid(expected, sid).is_ok())
+    }
+}
+
 pub fn verify_peer(pid: u32, expected_elevated: bool) -> io::Result<()> {
     let peer = process(pid)?;
     let t = token(peer.0, TOKEN_QUERY)?;

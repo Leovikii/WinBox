@@ -37,10 +37,12 @@ import { ExpandMotion, PageMotion } from './motion'
 import { luminance } from '../theme'
 
 interface SettingsPageProps {
+  chinese: boolean
+  onMigration: () => void
   showUwpModal: boolean
   onOpenUwp: () => void
   onCloseUwp: () => void
-  onOpenChangelog: (kind: 'program' | 'kernel') => void
+  onOpenChangelog: () => void
 }
 
 const themeModes = [
@@ -143,8 +145,7 @@ function StartupSetting() {
   return <SettingRow label="Run at startup"><Switch aria-label="Run at startup" checked={enabled === true} disabled={busy || enabled === null} aria-busy={busy} onChange={() => void toggle()} /></SettingRow>
 }
 
-function UpdateAction({ kind, state, progress, onCheck, onUpdate, coreExists, disabled = false }: {
-  kind: 'program' | 'kernel'
+function UpdateAction({ state, progress, onCheck, onUpdate, coreExists, disabled = false }: {
   state: UpdateState
   progress: number
   onCheck: () => void
@@ -152,11 +153,11 @@ function UpdateAction({ kind, state, progress, onCheck, onUpdate, coreExists, di
   coreExists?: boolean
   disabled?: boolean
 }) {
-  const installMissingKernel = kind === 'kernel' && !coreExists
+  const installMissingKernel = !coreExists
   if (state === 'checking') return <Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button update-action-button" disabled icon={<Spinner size="tiny" />}>Checking</Button>
   if (state === 'available') return <Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button update-action-button update-available" icon={<ArrowDownload16Regular />} disabled={disabled} onClick={onUpdate}>Update</Button>
-  if (state === 'updating') return <div className="progress-action"><span>{progress}%</span><ProgressBar thickness="medium" aria-label={`${kind === 'program' ? 'Application' : 'Kernel'} download`} className="progress-action-bar" value={progress / 100} /></div>
-  if (state === 'success') return <Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button update-action-button" icon={<CheckmarkCircle16Regular />} disabled>{kind === 'program' ? 'Restarting' : 'Updated'}</Button>
+  if (state === 'updating') return <div className="progress-action"><span>{progress}%</span><ProgressBar thickness="medium" aria-label="Kernel download" className="progress-action-bar" value={progress / 100} /></div>
+  if (state === 'success') return <Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button update-action-button" icon={<CheckmarkCircle16Regular />} disabled>Updated</Button>
   if (state === 'latest' && !installMissingKernel) return <Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button update-action-button" icon={<CheckmarkCircle16Regular />} disabled>Latest</Button>
   if (state === 'error') return <Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button update-action-button" icon={<Warning16Regular />} disabled={disabled} onClick={installMissingKernel ? onUpdate : onCheck}>Failed</Button>
   return <Button appearance="secondary" size="small" icon={installMissingKernel ? <ArrowDownload16Regular /> : <ArrowSync16Regular />} disabled={disabled} onClick={installMissingKernel ? onUpdate : onCheck} className={`winbox-secondary-button winbox-small-button update-action-button ${installMissingKernel ? 'warning-button' : ''}`}>{installMissingKernel ? 'Download' : 'Check'}</Button>
@@ -266,11 +267,11 @@ function ThemeColorDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   </ProductDialog>
 }
 
-export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOpenChangelog }: SettingsPageProps) {
+export default function SettingsPage({ chinese, onMigration, showUwpModal, onOpenUwp, onCloseUwp, onOpenChangelog }: SettingsPageProps) {
   const app = useApp()
   const [showThemeModal, setShowThemeModal] = useState(false)
 
-  const channelLocked = app.isChangingUpdateChannel || ['checking', 'updating'].includes(app.updateState) || ['checking', 'updating'].includes(app.programUpdateState)
+  const channelLocked = app.isChangingUpdateChannel || ['checking', 'updating'].includes(app.updateState)
 
   return (
     <div className="settings-page">
@@ -279,8 +280,8 @@ export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOp
 
           <section className="settings-card">
             <div className="settings-section-heading"><span><Info16Regular /><Text weight="semibold">About</Text></span><Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button setting-action-button" onClick={() => void Backend.BrowserOpenURL('https://github.com/Leovikii/WinBox').catch((error) => app.setErrorAlert(error instanceof Error ? error.message : String(error)))} icon={<span className="github-icon" aria-hidden="true" />} aria-label="GitHub repository">GitHub</Button></div>
-            <SettingRow label="App version"><div className="version-row"><span>{app.programLocalVer}</span><UpdateAction kind="program" state={app.programUpdateState} progress={app.programDownloadProgress} onCheck={() => void app.checkProgramUpdate()} onUpdate={() => onOpenChangelog('program')} disabled={app.isChangingUpdateChannel || app.updateState === 'updating'} /></div></SettingRow>
-            <SettingRow label="Kernel version"><div className="version-row"><span>{app.localVer}</span><UpdateAction kind="kernel" state={app.updateState} progress={app.downloadProgress} onCheck={() => void app.checkUpdate()} onUpdate={() => app.coreExists ? onOpenChangelog('kernel') : void app.performUpdate()} coreExists={app.coreExists} disabled={app.isChangingUpdateChannel || app.programUpdateState === 'updating'} /></div></SettingRow>
+            <SettingRow label="App version"><div className="version-row"><span>{app.programLocalVer}</span><Button size="small" className="winbox-secondary-button winbox-small-button update-action-button" disabled={channelLocked} onClick={onMigration}>{chinese ? '升级至 Sing Man' : 'Sing Man'}</Button></div></SettingRow>
+            <SettingRow label="Kernel version"><div className="version-row"><span>{app.localVer}</span><UpdateAction state={app.updateState} progress={app.downloadProgress} onCheck={() => void app.checkUpdate()} onUpdate={() => app.coreExists ? onOpenChangelog() : void app.performUpdate()} coreExists={app.coreExists} disabled={app.isChangingUpdateChannel} /></div></SettingRow>
             <SettingRow label="Pre-release updates"><Switch aria-label="Pre-release updates" checked={app.preRelease} disabled={channelLocked} onChange={() => void app.handlePreReleaseToggle()} /></SettingRow>
             <SettingRow label="Download proxy"><div className="setting-inline mirror-controls"><div className={`mirror-edit ${app.mirrorEnabled ? 'mirror-edit-open' : ''}`} inert={!app.mirrorEnabled} aria-hidden={!app.mirrorEnabled}><Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button winbox-icon-button" icon={<Edit16Regular />} onClick={() => void app.openEditor('mirror')} aria-label="Edit proxy URL" /></div><Switch aria-label="Download proxy" checked={app.mirrorEnabled} onChange={() => void app.handleMirrorToggle()} /></div></SettingRow>
           </section>

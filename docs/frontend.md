@@ -2,6 +2,26 @@
 
 当前界面保留 inbound 标签官方指示条与内容切换动效、左对齐标签组，以及统一的弹窗间距、按钮顺序与忙碌关闭反馈；验证边界见 [审查与验证报告](review.md)。
 
+## 最终版启动提示
+
+每次独立启动 WinBox 都显示一次模态 `ProductDialog`，包括开机自启、最小化启动和通知冷启动。最终版在这些启动路径上也展示主窗口，不能只在隐藏窗口渲染。没有“不再提示”，取消只对本次运行有效。托盘恢复、已有实例被激活、React 重挂载及同一次操作的内部权限交接不重复弹出。设置页 App version 行改用 Sing Man 按钮主动重开，不再查询 WinBox 新版本或显示更新红点。提示不依赖联网或查更结果，不主动触发 UAC，不叠加更新、退出或授权弹窗。
+
+使用 Windows 当前用户的显示语言，中文（`zh` 及其各地区变体）使用简体中文，其他或读取失败使用英文。范围包括本提示、设置入口、可访问名称、进度、失败和重试反馈。弹窗文案如下。
+
+| 位置 | 中文 | English |
+|---|---|---|
+| 标题 | WinBox 全面升级为 Sing Man | Sing Man is the new WinBox |
+| 正文 | 在 Sing Man 中继续管理 sing-box，还能从订阅中单独导入节点。WinBox 将停止维护，后续更新都在 Sing Man。 | WinBox support is ending. Keep managing sing-box and import nodes from subscriptions in Sing Man. |
+| 下载说明 | 下载 Sing Man 前，先[在 GitHub 上预览](https://github.com/Leovikii/sing-man)。已安装？选择“仅卸载 WinBox”。 | [Preview Sing Man on GitHub](https://github.com/Leovikii/sing-man) before downloading. Already have it? Choose “Uninstall WinBox only”. |
+| 删除提示 | 卸载会永久删除 WinBox 的订阅和配置。请先保存，之后在 Sing Man 中重新创建。 | Save your profiles and subscriptions first. Uninstalling deletes them permanently. |
+| 确认框 | 我同意删除全部 WinBox 数据 | Delete all my WinBox data |
+| 三个操作 | 下载 Sing Man 并卸载 WinBox ／ 仅卸载 WinBox ／ 取消 | Download Sing Man and uninstall WinBox / Uninstall WinBox only / Cancel |
+
+- 下载说明中的预览链接使用 Fluent Link，复用后端外链入口在系统浏览器打开固定仓库首页。鼠标和键盘激活均保留弹窗及选择，不开始下载、不触发确认。链接与下载按钮分开，不在按钮内嵌套链接。
+- 两条卸载路径共用删除提示下的一枚 Fluent Checkbox，每次打开默认未选，勾选后才可执行两个卸载操作。勾选本身不执行动作。取消、Escape 和常规关闭均不要求勾选，直接返回 WinBox。初始焦点放在取消，避免回车误删。
+- 复用单个对话框展示说明、确认、下载进度和可重试错误。不打开第二个确认框。下载时可取消并保留 WinBox，进入不可中断的清理阶段后沿用 busy 关闭保护。系统 UAC 与官方安装器独立于应用弹窗。
+- 标题下先展示升级亮点和预览链接，再显示删除后果及确认框。下载为主按钮，另两项为次按钮。英文长按钮或窄窗口下改为纵向排列，文字完整可读，保留焦点顺序与可见的取消操作。
+
 ## 布局验收
 
 - 收起的单行卡片应让可见标题行和控件在卡片内容盒中垂直居中；高度预算包括边框、padding、控件 root/slot 的实际高度。稳定帧中心偏差目标不超过 1 CSS px，这是产品验收公差。展开卡片仍按标题/内容分区排版。
@@ -63,9 +83,9 @@ Web UI 沿用现有按钮与 open_dashboard IPC，目标由后端运行配置决
 
 开机启动开关状态局部保存在设置组件中，每次进入/返回设置页查询当前用户自启项；查询失败显示错误并禁用未知状态，操作期间防重复提交，失败后重新查询实际状态。
 
-更新检查保留结构化后端错误；版本未知或元数据无效不能显示 Latest。缺少内核时 Download 直接安装，完成后读取真实后端版本。检查/安装期间锁定更新通道，应用与内核安装互斥；失败保留反馈并允许重试，不用延迟计时器重置新请求。更新日志转义原始 HTML，仅允许 HTTP(S) 链接并经后端打开系统浏览器，图片仅显示替代文本。
+更新检查保留结构化后端错误；版本未知或元数据无效不能显示 Latest。缺少内核时 Download 直接安装，完成后读取真实后端版本。检查或安装期间锁定更新通道和卸载入口；失败保留反馈并允许重试，不用延迟计时器重置新请求。更新日志转义原始 HTML，仅允许 HTTP(S) 链接并经后端打开系统浏览器，图片仅显示替代文本。
 
-更新按钮与下载反馈区域共用 112px 宽、32px 最小高度；下载时在官方 ProgressBar 上方居中显示百分比。可用更新统一使用 secondary 的单行 Update；完整版本号与日志在共用弹窗展示，确认按钮使用 primary。应用与内核升级均先确认，首次下载内核直接执行。日志复用 ScrollArea 限高滚动，页脚保持可见；只做布局，不自绘按钮内填充。
+更新按钮与下载反馈区域共用 112px 宽、32px 最小高度；下载时在官方 ProgressBar 上方居中显示百分比。可用更新统一使用 secondary 的单行 Update；完整版本号与日志在共用弹窗展示，确认按钮使用 primary。内核升级先确认，首次下载内核直接执行。日志复用 ScrollArea 限高滚动，页脚保持可见；只做布局，不自绘按钮内填充。
 
 待更新 secondary 按钮仅文字/图标使用 colorBrandForeground1；保留官方背景、焦点与禁用状态，不增加闪烁。强制颜色模式使用系统 ButtonText。日志在 Markdown 文本 token 中转换常用 emoji 简码，代码块、行内代码及链接地址不转换，未知简码保留。当前为有限映射，不宣称完整 GitHub emoji 兼容。
 

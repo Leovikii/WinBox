@@ -37,9 +37,6 @@ let failure = ''
 let failureMessage = 'Fixture: requested operation failed'
 let kernelRelease = '1.13.0'
 let kernelChangelog = '## :memo: sing-box release notes\n\nKernel improvements.'
-let programRelease = '3.0.0-alpha.4'
-let programVersion = scenario === 'unknown-program' ? 'Unknown' : '3.0.0-alpha.3'
-let programChangelog = '## Updates\nVisual regression fixture.'
 let heldCommand = scenario === 'slow-init' ? 'get_init_data' : scenario === 'slow-log' ? 'get_app_log' : ''
 let release: (() => void) | undefined
 let lifecyclePhase = ''
@@ -114,7 +111,10 @@ mockIPC(async (command, args: any) => {
   switch (command) {
     case 'frontend_ready':
       if (!document.querySelector('.winbox-provider') || !document.documentElement.hasAttribute('data-ui-ready')) throw new Error('Frontend signaled readiness before commit')
-      return null
+      return { prompt: scenario === 'final', chinese: navigator.language.startsWith('zh') }
+    case 'uninstall_winbox': calls.push(args.download ? 'download' : 'only'); throw new Error('fixture')
+    case 'open_url': calls.push(args.url); return null
+    case 'get_product_version': return '3.1.0'
     case 'get_init_data': return initSnapshot
     case 'authorize': throw { message: 'Authorization cancelled' }
     case 'continue_handoff': state.handoffAction = null; return null
@@ -129,10 +129,8 @@ mockIPC(async (command, args: any) => {
     case 'set_log_config':
       if (!['', 'trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'].includes(args.level)) throw { message: 'Log level is invalid' }
       state.logLevel = args.level; state.logToFile = args.toFile; return 'Success'
-    case 'get_product_version': return programVersion
     case 'get_app_log': return '[10:00:00] Ready\n[10:00:01] Profile loaded\n'
     case 'get_kernel_log': case 'get_log_file': return 'Kernel log fixture\n'
-    case 'check_program_update': return { version: programRelease, changelog: programChangelog }
     case 'check_update': return { version: kernelRelease, changelog: kernelChangelog }
     case 'update_kernel': if (args.expectedVersion && args.expectedVersion !== kernelRelease) throw { message: 'The available release changed. Check for updates and confirm again.' }; state.coreExists = true; state.localVersion = kernelRelease; return 'Success'
     case 'set_pre_release': state.preRelease = args.enabled; return 'Success'
@@ -193,6 +191,4 @@ Object.assign(window, { visualTest: { state, calls, emit,
   failStartup: () => { failStartup = true },
   exitBeforeReturn: () => { exitBeforeReturn = true },
   setKernelRelease: (version: string, changelog = kernelChangelog) => { kernelRelease = version; kernelChangelog = changelog },
-  setProgramRelease: (version: string, changelog = programChangelog) => { programRelease = version; programChangelog = changelog },
-  setProgramVersion: (version: string) => { programVersion = version },
   failNext: (command: string, message = 'Fixture: requested operation failed') => { failure = command; failureMessage = message }, holdNext: (command: string) => { heldCommand = command }, release: () => { release?.(); release = undefined } } })
